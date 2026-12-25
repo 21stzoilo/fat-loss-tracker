@@ -33,26 +33,49 @@
     const TABLE = "fat_loss_tracker";
     const ROW_ID = "main";
 
+    // The database only answers to the sync code, which is typed once per browser and kept there.
+    const CODE_KEY = "fat_loss_sync_code";
+    const sbHeaders = () => ({
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      "x-sync-code": localStorage.getItem(CODE_KEY) || "",
+    });
+
+    // The saved data, or null when there is none yet. Throws "code" or "offline" when it cannot be read.
     async function sbGet() {
-      try {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}?id=eq.${ROW_ID}&select=data`, {
-          headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` }
-        });
-        if (!res.ok) return null;
-        const rows = await res.json();
-        return rows.length > 0 ? rows[0].data : null;
-      } catch { return null; }
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}?id=eq.${ROW_ID}&select=data`, { headers: sbHeaders() })
+        .catch(() => { throw new Error("offline"); });
+      if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? "code" : "offline");
+      const rows = await res.json();
+      return rows.length > 0 ? rows[0].data : null;
     }
 
     async function sbSave(data) {
       try {
         const res = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}`, {
           method: "POST",
-          headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" },
+          headers: { ...sbHeaders(), "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" },
           body: JSON.stringify({ id: ROW_ID, data, updated_at: new Date().toISOString() })
         });
         return res.ok;
       } catch { return false; }
+    }
+
+    // Shown instead of the tracker when the data could not be read, so an empty plan is never saved over it.
+    function Gate({ problem, onRetry }) {
+      const [code, setCode] = useState("");
+      const submit = e => {
+        e.preventDefault();
+        if (problem === "code") localStorage.setItem(CODE_KEY, code.trim().split(".").pop());
+        onRetry();
+      };
+      return (
+        <form onSubmit={submit} style={{ padding:40, maxWidth:420, display:"grid", gap:12, color:"#1a1a2e", fontSize:14 }}>
+          <label htmlFor="code">{problem === "code" ? "Paste your sync code to open the tracker." : "The database can't be reached. Nothing was changed."}</label>
+          {problem === "code" && <input id="code" type="password" autoComplete="off" required value={code} onChange={e => setCode(e.target.value)} style={{ padding:10 }} />}
+          <button className="btn" style={{ background:"#1a1a2e", color:"#f8f7f4", padding:10 }}>{problem === "code" ? "Open" : "Try again"}</button>
+        </form>
+      );
     }
 
     const COLORS = {
@@ -703,6 +726,8 @@
     // ── Main app ──
     function Tracker() {
       const [loaded,       setLoaded]       = useState(false);
+      const [problem,      setProblem]      = useState(null); // "code" or "offline" when loading failed
+      const [attempt,      setAttempt]      = useState(0);
       const [startDateStr, setStartDateStr] = useState("2026-03-16");
       const [startWeight,  setStartWeight]  = useState(79.0);
       const [targetWeight, setTargetWeight] = useState(70.0);
@@ -734,8 +759,8 @@
             if (data.contextAfter)  setContextAfter(data.contextAfter);
           }
           setLoaded(true);
-        });
-      }, []);
+        }).catch(error => setProblem(error.message === "code" ? "code" : "offline"));
+      }, [attempt]);
 
       useEffect(() => {
         currentState.current = { startDateStr, startWeight, targetWeight, phases, dayLogs, nextId, contextBefore, contextAfter };
@@ -908,6 +933,7 @@
       const contextBeforeDates = useMemo(() => contextBefore.map(parseKey), [contextBefore]);
       const contextAfterDates  = useMemo(() => contextAfter.map(parseKey),  [contextAfter]);
 
+      if (problem) return <Gate key={attempt} problem={problem} onRetry={() => { setProblem(null); setAttempt(attempt + 1); }} />;
       if (!loaded) return <div style={{ padding:40, color:"#888" }}>Connecting to database…</div>;
 
       return (
